@@ -16,20 +16,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.4.5 # the version build.py was tested with
+      - run: python pipeline/overture/build.py
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: pipeline/overture/out
+
+  # Separate job, so a failed publish can be retried without rebuilding.
+  deploy:
+    needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: pip install duckdb==1.4.5 # the version build.py was tested with
-      - run: python pipeline/overture/build.py
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: pipeline/overture/out
       - id: deploy
         uses: actions/deploy-pages@v4
