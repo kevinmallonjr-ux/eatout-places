@@ -2,7 +2,7 @@
 """
 Builds EatOut's food-spot files from Overture Maps (free, open data, new release monthly).
 
-    pip install duckdb
+    pip install duckdb==1.4.5
     python pipeline/overture/build.py          # download + build
     python pipeline/overture/build.py stage    # only download US food spots (slow, ~once a month)
     python pipeline/overture/build.py build    # only clean them and write the files (fast)
@@ -108,10 +108,10 @@ def stage(release: str) -> Path:
         f"(bbox.xmin BETWEEN {a} AND {b} AND bbox.ymin BETWEEN {c} AND {d})" for a, b, c, d in US_BOXES
     )
     con = duckdb.connect()
-    con.sql("INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2';")
+    con.execute("INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2';")
     t = time.time()
     tmp = dest.with_suffix(".part")
-    con.sql(f"""
+    con.execute(f"""
         COPY (
           SELECT id, names.primary AS name, taxonomy.primary AS category, taxonomy.hierarchy AS hierarchy,
                  confidence, operating_status, bbox.xmin AS lon, bbox.ymin AS lat,
@@ -124,7 +124,7 @@ def stage(release: str) -> Path:
         ) TO '{tmp}' (FORMAT parquet)
     """)
     tmp.rename(dest)
-    n = con.sql(f"SELECT count(*) FROM '{dest}'").fetchone()[0]
+    n = con.execute(f"SELECT count(*) FROM '{dest}'").fetchall()[0][0]
     print(f"downloaded {n:,} food & drink places in {time.time() - t:.0f}s")
     return dest
 
@@ -209,7 +209,7 @@ def build(release: str) -> None:
         sys.exit(f"run `stage` first: {src} is missing")
     t = time.time()
     con = duckdb.connect()
-    rows = con.sql(f"SELECT * FROM '{src}'").fetchall()
+    rows = con.execute(f"SELECT * FROM '{src}'").fetchall()
     cols = ["id", "name", "category", "hierarchy", "confidence", "operating_status", "lon", "lat",
             "street", "city", "region", "country", "phone", "website", "source"]
     dropped: dict[str, int] = defaultdict(int)

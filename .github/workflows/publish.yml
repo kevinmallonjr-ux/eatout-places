@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install duckdb
+      - run: pip install duckdb==1.4.5 # the version build.py was tested with
       - run: python pipeline/overture/build.py
       - uses: actions/upload-pages-artifact@v3
         with:
