@@ -10,7 +10,7 @@ Builds EatOut's food-spot files from Overture Maps (free, open data, new release
 Output goes to pipeline/overture/out/v1/ and is uploaded as plain static files:
     meta.json        which Overture release, how many spots, the credit line
     <y>_<x>.json     every spot in one 0.05° square (~5 km), as
-                     [id, name, lat, lon, kind, cuisine, address, phone, website]
+                     [id, name, lat, lon, kind, cuisine, address, phone, website, alternateNames?, brand?]
 
 The app loads these first and adds OpenStreetMap spots on top (see src/data/overture.ts).
 """
@@ -22,6 +22,7 @@ import re
 import shutil
 import sys
 import time
+import unicodedata
 import urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -71,8 +72,9 @@ CORPORATE_BQ = re.compile(
 # --- Overture category -> the app's kinds and cuisines --------------------------------------
 DESSERT = {"dessert_shop", "candy_store", "chocolatier", "ice_cream_shop", "frozen_yogurt_shop",
            "donut_shop", "cupcake_shop", "bubble_waffle_shop", "gelato_shop", "custard_shop",
-           "patisserie", "pastry_shop", "cake_shop", "cookie_shop", "pie_shop"}
-BAKERY = {"bakery", "bagel_shop", "bread_shop"}
+           "patisserie", "pastry_shop", "cake_shop", "cookie_shop", "pie_shop", "macaron_shop", "indian_sweets_shop",
+           "japanese_confectionery_shop", "chocolate_shop", "confectionery", "milkshake_bar"}
+BAKERY = {"bakery", "bake_shop", "bagel_shop", "bread_shop"}
 FAST_FOOD = {"fast_food_restaurant", "sandwich_shop", "delicatessen", "deli", "food_court",
              "hot_dog_restaurant", "fish_and_chips_restaurant"}
 # Only where stripping "_restaurant" / "_shop" doesn't give a good word.
@@ -95,7 +97,7 @@ def latest_release() -> str:
 
 
 def stage_path(release: str) -> Path:
-    return CACHE / f"us_food_{release}.parquet"
+    return CACHE / f"us_food_expanded_{release}.parquet"
 
 
 def stage(release: str) -> Path:
@@ -118,10 +120,16 @@ def stage(release: str) -> Path:
                  confidence, operating_status, bbox.xmin AS lon, bbox.ymin AS lat,
                  addresses[1].freeform AS street, addresses[1].locality AS city,
                  addresses[1].region AS region, addresses[1].country AS country,
-                 phones[1] AS phone, websites[1] AS website, sources[1].dataset AS source
+                 phones[1] AS phone, websites[1] AS website, sources[1].dataset AS source,
+                 taxonomy.alternates AS alternates, map_values(names.common) AS other_names,
+                 brand.names.primary AS brand, sources[1].update_time AS source_time
           FROM read_parquet('s3://overturemaps-us-west-2/release/{release}/theme=places/type=place/*',
                             hive_partitioning=1)
-          WHERE ({boxes}) AND taxonomy.hierarchy[1] = 'food_and_drink'
+          WHERE ({boxes}) AND (taxonomy.hierarchy[1] = 'food_and_drink'
+              OR taxonomy.primary IN ('bake_shop','bakery','patisserie','chocolate_shop','confectionery','coffee_roastery','delicatessen')
+              OR (taxonomy.hierarchy[1] = 'shopping'
+                AND taxonomy.primary IN ('specialty_food_store','gourmet_food_store','frozen_foods_store','coffee_and_tea_shop')
+                AND list_has_any(taxonomy.alternates, ['restaurant','ice_cream_shop','frozen_yogurt_shop','gelato_shop','bakery','cafe','coffee_shop','chocolatier','candy_store','sandwich_shop'])))
         ) TO '{tmp}' (FORMAT parquet)
     """)
     tmp.rename(dest)
@@ -135,9 +143,9 @@ def classify(category: str | None, hierarchy: list[str] | None) -> tuple[str, st
     group = h[1] if len(h) > 1 else None
     leaf = category or (h[-1] if h else None) or ""
     seen = set(h) | {leaf}
-    if group == "alcoholic_beverage_venue":
+    if group == "alcoholic_beverage_venue" or leaf in BAR_LABELS:
         kind = "bar"
-    elif group == "non_alcoholic_beverage_venue":
+    elif group == "non_alcoholic_beverage_venue" or leaf in CAFE_LABELS:
         kind = "cafe"
     elif seen & DESSERT:
         kind = "dessert"
@@ -162,7 +170,8 @@ def classify(category: str | None, hierarchy: list[str] | None) -> tuple[str, st
 
 def norm_name(name: str) -> str:
     s = name.lower().replace("&", " and ").replace("'", "").replace("’", "")
-    s = re.sub(r"[^a-z0-9]+", " ", s)
+    s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+    s = re.sub(r"[\W_]+", " ", s)
     s = re.sub(r"^the\s+", "", s).strip()
     return s
 
@@ -231,18 +240,138 @@ def supported_frozen_shop(row: dict) -> bool:
                if word not in {"frozen", "yogurt", "yoghurt", "cream", "custard", "shop", "cafe", "gelato"})
 
 
+# An address shared by two restaurants is not a closure. Match the whole business
+# name and the numbered address (including suites) within the same city and state.
+CLOSED_NAME = re.compile(
+    r"\b(?:permanently closed|temporarily closed|closed permanently|closed indefinitely|out of business"
+    r"|no longer (?:open|in business|operating)|ceased operations|coming soon|not yet open|opening soon)\b"
+    r"|(?:^|[\s(–—:*-])closed\s*(?:[!.)*]|\(for sale\)|until further notice)*\s*$"
+    r"|^\s*\(?closed\s*(?:[-:)]|for business\b|business\b)", re.I,
+)
+PLACEHOLDER = re.compile(
+    r"^(?:test|unknown|unnamed|(?:test|demo|sample|fake|dummy|example|unknown|unnamed) (?:location|restaurant|listing|store|place|account|business|venue|cafe|kitchen)"
+    r"|(?:restaurant|store|location) (?:test|demo)|do not (?:use|order|list)|delete me|null|none|n/a|tbd)(?:[ #_-]*\d+)?$",
+    re.I,
+)
+NON_VENUE = re.compile(
+    r"\b(?:40[13]\s*[-(]?\s*[kb]\b|profit[ -]sharing|pension (?:plan|fund|trust)|retirement (?:plan|trust|savings)"
+    r"|employee benefits? (?:plan|trust)|sba small 7a|corporate (?:office|headquarters)|administrative offices?"
+    r"|franchise (?:office|development)|distribution (?:cent(?:er|re)|warehouse)|wholesale only|wholesale location"
+    r"|cigar lounge|bikes? (?:and|&) surreys|virtual kitchen|ghost kitchen|delivery[ -]only|not open to (?:the )?public|insurance agency|wealth management"
+    r"|financial (?:services|advisors?|planning)|law (?:offices?|firm)|attorneys? at law|funeral home|chiropractic"
+    r"|tax (?:services?|preparation)|dental (?:office|clinic|studio|care|group|implants?)|medical (?:practice|clinic)"
+    r"|restaurant (?:equipment|supply|supplies|management company)|food service equipment|bakery (?:equipment|supplies))\b"
+    r"|\b(?:realty|realtor|investments?|property management|accounting|dentistry|holdings|insurance|mortgage"
+    r"|distributors?|wholesalers?|transfer and storage|distribution center|franchise services|office suites)\s*$", re.I,
+)
+SHOP_WORDS = re.compile(
+    r"\b(?:caf[eé]|coffee|grill[e]?|bar|bistro|restaurant|kitchen|bakery|diner|pizza|pizzeria|sushi|tacos?|seafood"
+    r"|sandwich(?:es)?|deli|pub|pancakes?|bagels?|brunch|donuts?|doughnuts?|tavern|burgers?|ramen|noodles?"
+    r"|bbq|barbecue|steakhouse|trattoria|chicken|wings|taquer[ií]a|patisserie|cupcakes?|hot dogs?|buffet)\b", re.I,
+)
+RETAIL = {"specialty_food_store", "gourmet_food_store", "frozen_foods_store", "coffee_and_tea_shop"}
+AMBIGUOUS = RETAIL | {"food_and_drink", "casual_eatery", "non_alcoholic_beverage_venue"}
+BAR_LABELS = {"bar", "pub", "brewery", "cocktail_bar", "gastropub", "beer_garden", "irish_pub", "sports_bar",
+              "dive_bar", "wine_bar", "beer_bar", "lounge", "brewpub", "tavern", "bar_and_grill"}
+CAFE_LABELS = {"coffee_shop", "coffee_roastery", "coffeehouse", "tea_room", "cafe", "espresso_bar"}
+FOOD_LABELS = DESSERT | BAKERY | FAST_FOOD | CAFE_LABELS | BAR_LABELS | {
+    "restaurant", "pancake_house", "chocolatier", "diner", "steakhouse", "bistro", "brasserie",
+    "supper_club", "macaron_shop", "creperie", "pizza", "sushi", "bagels", "breakfast", "brunch",
+    "soul_food", "confectionery", "milkshake_bar", "dessert", "soft_serve_shop", "ice_cream",
+}
+
+
+def alternatives(row):
+    return [k for k in row.get("alternates") or [] if k and k != row["category"] and k not in SKIP_CATEGORIES
+            and (k.endswith("_restaurant") or k in FOOD_LABELS)]
+
+
+def supported_opening(row: dict) -> bool:
+    """Lower the threshold only with a precise storefront and independent contact evidence."""
+    if supported_frozen_shop(row):
+        return True
+    if (row["category"] in FROZEN_SHOPS or (row["confidence"] or 0) < 0.45 or row["country"] != "US"
+            or not row["city"] or not re.match(r"^\s*\d+\S*\s+\w", row["street"] or "")
+            or row["source"] == "BrightQuery" or row["category"] in AMBIGUOUS):
+        return False
+    if not (row["category"] in FOOD_LABELS or (row["category"] or "").endswith("_restaurant")):
+        return False
+    phone = re.sub(r"\D", "", row["phone"] or "")
+    if not re.fullmatch(r"1?[2-9]\d{9}", phone) or len(set(phone[-10:])) < 3:
+        return False
+    name = row["name"] or ""
+    if row["operating_status"] == "open" and SHOP_WORDS.search(name):
+        return True
+    site = (row["website"] or "").strip().lower()
+    try:
+        host = urlsplit(site).hostname or ""
+    except ValueError:
+        return False
+    if not site.startswith(("http://", "https://")) or "." not in host or any(
+        host == d or host.endswith("." + d) for d in DIRECTORIES
+    ):
+        return False
+    tokens = re.findall(r"[a-z0-9]{4,}", norm_name(name))
+    domain = host.rsplit(".", 1)[0]
+    return any(word in domain for word in tokens if not SHOP_WORDS.fullmatch(word)
+               and word not in {"food", "house", "shop", "company", "market", "store", "street", "fresh", "city"})
+
+
+def venue_labels(row):
+    """Keep independent food specialties without making a bakery into a sit-down restaurant."""
+    extra = alternatives(row)
+    primary = row["category"]
+    if primary in AMBIGUOUS and extra:
+        primary, extra = extra[0], extra[1:]
+    kind, cuisine = classify(primary, row["hierarchy"])
+    labels = [cuisine] if cuisine else []
+    for k in extra:
+        if k in ("restaurant", "fast_food_restaurant", "theme_restaurant"):
+            continue
+        label = classify(k, [k])[1] or k
+        if label not in labels:
+            labels.append(label)
+    return kind, ";".join(labels)
+
+
+def location(row):
+    if not row["street"] or not row["city"] or not row["region"] or not re.match(r"^\s*\d", row["street"]):
+        return None
+    street = re.sub(r"\b(?:street|avenue|road|drive|boulevard|lane|highway|suite|unit|ste)\b",
+                    lambda m: {"street":"st", "avenue":"ave", "road":"rd", "drive":"dr", "boulevard":"blvd",
+                               "lane":"ln", "highway":"hwy", "suite":"unit", "unit":"unit", "ste":"unit"}[m[0]],
+                    norm_name(row["street"].replace("#", " unit ")))
+    return (street, norm_name(row["city"]), row["region"])
+
+
+def closed_key(row):
+    key = location(row)
+    if key:
+        name = norm_name(CLOSED_NAME.sub("", clean_name(row["name"] or "")))
+        if name:
+            return (*key, name)
+
+
 def keep_reason(row: dict) -> str | None:
     """Returns why a place is left out, or None to keep it."""
     name = clean_name(row["name"] or "")
     if not name:
         return "no name"
-    if row["operating_status"] not in (None, "open"):
+    if row["operating_status"] not in (None, "open") or CLOSED_NAME.search(name):
         return "closed"
-    if (row["confidence"] or 0) < MIN_CONFIDENCE and not supported_frozen_shop(row):
+    if NON_VENUE.search(name) or PLACEHOLDER.fullmatch(name) or not any(c.isalnum() for c in name):
+        return "non-venue"
+    if not row["operating_status"] and not (row["street"] or row["phone"] or row["website"]):
+        return "no storefront or contact"
+    if (row["confidence"] or 0) < MIN_CONFIDENCE and not supported_opening(row):
         return "low confidence"
     if row["country"] not in (None, "US"):
         return "not US"
-    if row["category"] in (None, "food_and_drink", "non_alcoholic_beverage_venue"):
+    if row["source"] == "BrightQuery" and not row["phone"] and not row["website"] and (
+        re.search(r"\b(?:enterprises?|ventures?|partners|management|industries|advisors|planners|properties|consulting|trucking|transportation|auto repair|storage|associates|construction|development|capital|logistics|contracting|hospitality group)\b", name, re.I) and not SHOP_WORDS.search(name)
+    ):
+        return "registry only"
+    if row["category"] is None or (row["category"] in AMBIGUOUS and not alternatives(row)):
         return "no clear category"
     h = set(row["hierarchy"] or []) | {row["category"]}
     if h & SKIP_CATEGORIES:
@@ -260,65 +389,101 @@ def build(release: str) -> None:
         sys.exit(f"run `stage` first: {src} is missing")
     t = time.time()
     con = duckdb.connect()
-    rows = con.execute(f"SELECT * FROM '{src}'").fetchall()
-    cols = ["id", "name", "category", "hierarchy", "confidence", "operating_status", "lon", "lat",
-            "street", "city", "region", "country", "phone", "website", "source"]
-    # A weak listing must not bring back a closed shop or sit on top of
-    # a better documented occupant. Use the street including any unit.
-    occupied = con.execute(f"""
-        SELECT lower(trim(street)), lower(trim(city)), region
-        FROM '{src}' WHERE confidence < {MIN_CONFIDENCE} AND country = 'US' AND
-          (category IN ('dessert_shop', 'cafe', 'coffee_shop') OR category IN {tuple(sorted(FROZEN_SHOPS))})
+    con.execute(f"CREATE VIEW places AS SELECT * FROM '{src}'")
+    # Check the individual suite. A new opening should not resurrect an old
+    # tenant, or displace a shop on another floor of the same building.
+    occupied = set(con.execute(f"""
+        SELECT lower(trim(street)), lower(trim(city)), region FROM places
+        WHERE confidence < {MIN_CONFIDENCE} AND country = 'US'
         INTERSECT
-        SELECT lower(trim(street)), lower(trim(city)), region
-        FROM '{src}'
+        SELECT lower(trim(street)), lower(trim(city)), region FROM places
         WHERE street IS NOT NULL AND city IS NOT NULL AND country = 'US'
           AND (confidence >= {MIN_CONFIDENCE} OR operating_status IN ('permanently_closed', 'temporarily_closed'))
-    """).fetchall()
-    occupied = set(occupied)
+    """).fetchall())
+
+    def records(where="true"):
+        result = con.execute(f"SELECT * FROM places WHERE {where}")
+        cols = [c[0] for c in result.description]
+        while batch := result.fetchmany(8192):
+            for values in batch:
+                yield dict(zip(cols, values))
+
+    # Closed locations are never emitted as active listings. Their matching
+    # keys let the app suppress stale copies from previous visits or other maps.
+    closed = {}
+    closed_cities = set()
+    for r in records("operating_status IN ('permanently_closed','temporarily_closed') OR regexp_matches(name, '(?i)closed|out of business|no longer|ceased operations')"):
+        if r["country"] not in ("US", None) or not r["name"] or NON_VENUE.search(r["name"]):
+            continue
+        if r["operating_status"] in (None, "open") and not CLOSED_NAME.search(r["name"]):
+            continue
+        key = closed_key(r)
+        if key:
+            closed.setdefault(key, []).append(r)
+            closed_cities.add(key[1:3])
+    reopened = set()
     dropped: dict[str, int] = defaultdict(int)
-    best: dict[tuple, dict] = {}  # same name within ~200 m counts as one place
-    for values in rows:
-        row = dict(zip(cols, values))
+    best = {}
+    reviewed = 0
+    for row in records():
+        reviewed += 1
         reason = keep_reason(row)
         if reason:
             dropped[reason] += 1
             continue
-        if row["confidence"] < MIN_CONFIDENCE and (
+        score = row["confidence"]
+        if score < MIN_CONFIDENCE and (
             row["street"].strip().lower(), row["city"].strip().lower(), row["region"]
         ) in occupied:
             dropped["conflicting storefront"] += 1
             continue
-        key = (norm_name(clean_name(row["name"])), round(row["lat"] / 0.002), round(row["lon"] / 0.002))
-        other = best.get(key)
-        if other is None or row["confidence"] > other["confidence"]:
-            if other is not None:
-                dropped["duplicate"] += 1
-            best[key] = row
-        else:
-            dropped["duplicate"] += 1
-
-    tiles: dict[str, list] = defaultdict(list)
-    for row in best.values():
-        kind, cuisine = classify(row["category"], row["hierarchy"])
+        previous = closed_key(row) if (norm_name(row["city"] or ""), row["region"]) in closed_cities else None
+        if previous in closed:
+            newest = max(item.get("source_time") or "" for item in closed[previous])
+            if row["operating_status"] != "open" or (newest and (row.get("source_time") or "") < newest):
+                dropped["closed duplicate"] += 1
+                continue
+            reopened.add(previous)
+        name = clean_name(row["name"])
+        # Separate street numbers and unit numbers must remain separate branches.
+        key = (norm_name(name) or name.casefold(), round(row["lat"] / 0.002), round(row["lon"] / 0.002),
+               norm_name(row["street"] or ""))
+        kind, cuisine = venue_labels(row)
+        brand = (row.get("brand") or "").strip()
+        if brand == name or len(brand) > 100:
+            brand = ""
+        names = list(dict.fromkeys(label.strip() for label in row.get("other_names") or []
+                     if label and label.strip() != name and 1 < len(label.strip()) <= 120
+                     and not CLOSED_NAME.search(label) and not NON_VENUE.search(label)))[:4]
         address = ", ".join(title_case_if_shouting(x) for x in (row["street"], row["city"]) if x)
         website = (row["website"] or "").strip()
-        if len(website) > 200:
-            website = ""
-        rec = [
-            row["id"],
-            clean_name(row["name"]),
-            round(row["lat"], 5),
-            round(row["lon"], 5),
-            kind,
-            cuisine or "",
-            address,
-            (row["phone"] or "").strip(),
-            website,
-        ]
+        rec = [row["id"], name, round(row["lat"], 5), round(row["lon"], 5), kind, cuisine,
+               address, (row["phone"] or "").strip(), website if len(website) <= 200 else "",
+               names or "", brand]
+        if key in best:
+            dropped["duplicate"] += 1
+            prior_score, old = best[key]
+            if prior_score > score or (prior_score == score and old[0] < rec[0]):
+                rec, old, score = old, rec, prior_score
+            rec[5] = ";".join(dict.fromkeys(t for t in (rec[5] + ";" + old[5]).split(";") if t))
+            if rec[4] != old[4] and old[4] in {"bar", "cafe", "bakery", "dessert"}:
+                rec[5] = (rec[5] + ";" + old[4]).strip(";")
+            rec[9] = list(dict.fromkeys([*(rec[9] or []), *(old[9] or [])]))[:4] or ""
+            for i in (7, 8, 10):
+                rec[i] = rec[i] or old[i]
+        best[key] = score, rec
+    con.close()
+    tiles = defaultdict(list)
+    recovered = 0
+    for score, rec in best.values():
+        recovered += score < MIN_CONFIDENCE
         while rec and rec[-1] == "":
             rec.pop()
-        tiles[f"{math.floor(row['lat'] / TILE_SIZE)}_{math.floor(row['lon'] / TILE_SIZE)}"].append(rec)
+        tiles[f"{math.floor(rec[2] / TILE_SIZE)}_{math.floor(rec[3] / TILE_SIZE)}"].append(rec)
+    count = len(best)
+    del best
+    if reviewed > 100000 and (count < reviewed * 0.35 or len(tiles) < 10000):
+        raise RuntimeError("Unexpected drop in US coverage. Keep the previous release live.")
 
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -329,17 +494,37 @@ def build(release: str) -> None:
         data = json.dumps(recs, ensure_ascii=False, separators=(",", ":"))
         (OUT / f"{key}.json").write_text(data, encoding="utf-8")
         total_bytes += len(data.encode())
+    # Small regional files, separate from searchable data. No phone, website,
+    # or other contact data needed for matching a former storefront.
+    inactive = defaultdict(list)
+    for identity, records_here in closed.items():
+        if identity in reopened:
+            continue
+        for r in records_here:
+            old_name = CLOSED_NAME.sub("", clean_name(r["name"])).strip(" ()[]-.!")
+            if not old_name:
+                continue
+            key = f"{math.floor(r['lat'])}_{math.floor(r['lon'])}"
+            inactive[key].append([r["id"], old_name, round(r["lat"], 5), round(r["lon"], 5),
+                                  f"{r['street']}, {r['city']}"])
+    (OUT / "closures").mkdir()
+    for key, listings in inactive.items():
+        (OUT / "closures" / f"{key}.json").write_text(json.dumps(sorted(listings), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     meta = {
         "release": release,
         "built": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tileSize": TILE_SIZE,
-        "places": len(best),
+        "places": count,
+        "reviewed": reviewed,
+        "recovered": recovered,
+        "excluded": dict(sorted(dropped.items())),
+        "closureRegions": sorted(inactive),
         "tiles": len(tiles),
         "credits": "Overture Maps Foundation (data from Meta, Microsoft, Foursquare, AllThePlaces and others)",
     }
     (OUT / "meta.json").write_text(json.dumps(meta, indent=1))
     (OUT.parent / "index.html").write_text("<!doctype html><title>EatOut places</title>Food spot data for the EatOut app. Data &copy; Overture Maps Foundation contributors.\n")
-    print(f"kept {len(best):,} spots in {len(tiles):,} files ({total_bytes / 1e6:.0f} MB) in {time.time() - t:.0f}s")
+    print(f"kept {count:,} spots in {len(tiles):,} files ({total_bytes / 1e6:.0f} MB) in {time.time() - t:.0f}s")
     for reason, n in sorted(dropped.items(), key=lambda kv: -kv[1]):
         print(f"  left out {n:>9,}  {reason}")
 
