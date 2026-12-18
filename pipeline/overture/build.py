@@ -10,7 +10,7 @@ Builds EatOut's food-spot files from Overture Maps (free, open data, new release
 Output goes to pipeline/overture/out/v1/ and is uploaded as plain static files:
     meta.json        which Overture release, how many spots, the credit line
     <y>_<x>.json     every spot in one 0.05° square (~5 km), as
-                     [id, name, lat, lon, kind, cuisine, address, phone, website, alternateNames?, brand?]
+                     [id, name, lat, lon, kind, cuisine, address, phone, website, alternateNames?, brand?, corrected?]
 
 The app loads these first and adds OpenStreetMap spots on top (see src/data/overture.ts).
 """
@@ -25,11 +25,16 @@ import time
 import unicodedata
 import urllib.request
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import duckdb
+
+if __package__:
+    from . import addresses
+else:
+    import addresses
 
 HERE = Path(__file__).resolve().parent
 CACHE = HERE / ".cache"
@@ -97,7 +102,7 @@ def latest_release() -> str:
 
 
 def stage_path(release: str) -> Path:
-    return CACHE / f"us_food_expanded_{release}.parquet"
+    return CACHE / f"us_food_status_{release}.parquet"
 
 
 def stage(release: str) -> Path:
@@ -111,7 +116,7 @@ def stage(release: str) -> Path:
         f"(bbox.xmin BETWEEN {a} AND {b} AND bbox.ymin BETWEEN {c} AND {d})" for a, b, c, d in US_BOXES
     )
     con = duckdb.connect()
-    con.execute("INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2';")
+    con.execute("INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2'; SET threads=8; SET memory_limit='1900MB'")
     t = time.time()
     tmp = dest.with_suffix(".part")
     con.execute(f"""
@@ -122,7 +127,10 @@ def stage(release: str) -> Path:
                  addresses[1].region AS region, addresses[1].country AS country,
                  phones[1] AS phone, websites[1] AS website, sources[1].dataset AS source,
                  taxonomy.alternates AS alternates, map_values(names.common) AS other_names,
-                 brand.names.primary AS brand, sources[1].update_time AS source_time
+                 brand.names.primary AS brand, sources[1].update_time AS source_time,
+                 addresses[1].postcode AS postcode,
+                 list_max(list_transform(list_filter(sources, s -> s.property = '/properties/operating_status'),
+                                         s -> s.update_time)) AS signal_time
           FROM read_parquet('s3://overturemaps-us-west-2/release/{release}/theme=places/type=place/*',
                             hive_partitioning=1)
           WHERE ({boxes}) AND (taxonomy.hierarchy[1] = 'food_and_drink'
@@ -198,7 +206,7 @@ FROZEN_NAME = re.compile(
     r"|sorbets?|paleter[ií]a|helader[ií]a|kulfi|creamery|yogh?urt (?:bar|shop))\b", re.I,
 )
 DIRECTORIES = {
-    "facebook.com", "instagram.com", "linktr.ee", "mapquest.com", "yelp.com", "yellowpages.com",
+    "chamberofcommerce.com", "restaurantguru.com", "restaurantji.com", "manta.com", "facebook.com", "instagram.com", "linktr.ee", "mapquest.com", "yelp.com", "yellowpages.com",
     "google.com", "business.site", "tripadvisor.com", "doordash.com", "ubereats.com", "grubhub.com",
 }
 
@@ -341,7 +349,7 @@ def location(row):
                     lambda m: {"street":"st", "avenue":"ave", "road":"rd", "drive":"dr", "boulevard":"blvd",
                                "lane":"ln", "highway":"hwy", "suite":"unit", "unit":"unit", "ste":"unit"}[m[0]],
                     norm_name(row["street"].replace("#", " unit ")))
-    return (street, norm_name(row["city"]), row["region"])
+    return (street, norm_name(row["city"]), row["region"].removeprefix("US-"))
 
 
 def closed_key(row):
@@ -383,13 +391,141 @@ def keep_reason(row: dict) -> str | None:
     return None
 
 
+def review_index(as_of):
+    # A correction is for one operator at one street address. Never pin a
+    # business open or closed indefinitely, or override an explicit closure.
+    index = {}
+    for entry in json.loads((HERE / "reviews.json").read_text(encoding="utf-8")):
+        if as_of and (as_of-date.fromisoformat(entry["checked"])).days > 365:
+            continue
+        key = closed_key({**entry, "region": entry["state"]})
+        index.setdefault((entry["city"].lower(), entry["state"]), {}).setdefault(key, []).append(entry)
+    return index
+
+
+def review_for(row, index):
+    scope = ((row.get("city") or "").strip().lower(), (row.get("region") or "").removeprefix("US-"))
+    if scope not in index:
+        return None
+    for review in index[scope].get(closed_key(row), []):
+        if "near" in review and math.hypot(review["near"][0]-row["lat"], review["near"][1]-row["lon"]) > .00055:
+            continue
+        return review
+
+
+def status_date(row):
+    # A directory refresh is not itself a check that a business still operates.
+    # Where available, use the date attached to the status field specifically.
+    return (row.get("signal_time") or row.get("source_time") or "")[:10]
+
+
+def storefront_issue(row, as_of):
+    """Hold back weak records without declaring a business permanently closed."""
+    street = (row.get("street") or "").strip()
+    if re.search(r"\b(?:p\.?\s*o\.?\s*box|post office box|mailbox|postal box)\b", street, re.I):
+        return "mailing address"
+    if not all(isinstance(row.get(k), (int, float)) and math.isfinite(row[k])
+               for k in ("lat", "lon")) or not any(a <= row["lon"] <= b and c <= row["lat"] <= d
+                                                   for a, b, c, d in US_BOXES):
+        return "invalid position"
+    numbered = bool(re.search(r"^\d+\S*\s+\w", street)) and bool(row.get("city"))
+    evidence = status_date(row)
+    source = row.get("source")
+    phone = re.sub(r"\D", "", row["phone"] or "")
+    phone_ok = bool(re.fullmatch(r"1?[2-9]\d{9}", phone) and len(set(phone[-10:])) >= 3)
+    site = (row["website"] or "").strip().lower()
+    try:
+        host = urlsplit(site).hostname or ""
+    except ValueError:
+        host = ""
+    site_ok = site.startswith(("https://", "http://")) and "." in host and not any(
+        host == domain or host.endswith("." + domain) for domain in DIRECTORIES
+    )
+    # Business registrations can be a corporate address, or an old franchise.
+    if source == "BrightQuery" and not (site_ok or phone_ok):
+        return "unsupported business registration"
+    if not numbered and not (street and (phone_ok or site_ok)):
+        return "no physical address"
+    if evidence and as_of and evidence < (as_of - timedelta(days=1095)).isoformat():
+        return "stale record"
+    if row["operating_status"] == "open":
+        return None
+    # No operating status. Favor direct store directories and physical shops
+    # with contact evidence over a bare pin or a lone directory phone number.
+    if not numbered:
+        return "unknown status without storefront"
+    if source in {"AllThePlaces","Uberall","DAC","PinMeTo","RenderSEO"} and site_ok:
+        return None
+    if phone_ok and site_ok:
+        return None
+    if (row["confidence"] or 0) >= 0.85 and (phone_ok or site_ok):
+        return None
+    return "insufficient operating evidence"
+
+
+def conflicting_records(con, as_of):
+    """Old and low-evidence tenants at the same address. Do not infer a
+    closure just from co-location. Exclude multi-tenant and ambiguous cases."""
+    if not as_of:
+        return set(), set()
+    fresh = (as_of - timedelta(days=180)).isoformat()
+    stale = (as_of - timedelta(days=365)).isoformat()
+    # Exact address including unit, one recent different operator,
+    # same business type and distinct contacts. A pair with different unit
+    # numbers or an address with three or more candidates cannot qualify.
+    uncertain = con.execute("""
+      WITH candidates AS (
+        SELECT id, lower(trim(street)) addr, lower(trim(city)) town, region, category,
+               lower(trim(name)) title, phone, website, confidence, operating_status,
+               left(coalesce(signal_time,source_time),10) stamp,
+               lower(split_part(regexp_replace(coalesce(website,''),'^https?://(www[.])?', ''),'/',1)) AS web_host
+        FROM places WHERE country='US' AND confidence>=0.75 AND regexp_matches(street,'^[0-9]+ ')
+          AND city IS NOT NULL AND (operating_status='open' OR operating_status IS NULL)
+      ), pairs AS (
+        SELECT addr,town,region FROM candidates GROUP BY ALL HAVING count(*)=2
+      )
+      SELECT old.id FROM pairs JOIN candidates old USING (addr,town,region)
+          JOIN candidates current_shop USING (addr,town,region)
+      WHERE current_shop.operating_status='open' AND current_shop.stamp>=?
+        AND current_shop.confidence>=0.89 AND old.stamp<? AND old.category=current_shop.category
+        AND current_shop.phone IS NOT NULL AND old.phone IS NOT NULL AND current_shop.phone<>old.phone
+        AND current_shop.web_host<>'' AND current_shop.web_host<>old.web_host AND old.title<>current_shop.title
+        AND old.id<>current_shop.id
+    """, [fresh,stale]).fetchall()
+    # Many unrelated street addresses assigned the very same point is a
+    # geocoding fallback, not the shops sharing a single building.
+    piles = con.execute("""
+      WITH p AS (
+        SELECT id, round(lat,5) y, round(lon,5) x,
+          lower(regexp_extract(trim(street), '^[0-9]+ (.+)', 1)) road, split_part(trim(street),' ',1) num
+        FROM places WHERE country='US' AND confidence>=0.75 AND regexp_matches(street,'^[0-9]+ ')
+          AND (operating_status='open' OR operating_status IS NULL)
+      )
+      SELECT id FROM p JOIN (
+        SELECT x,y FROM p GROUP BY x,y HAVING count(DISTINCT road)>=5 AND count(DISTINCT num)>=6
+      ) USING(x,y)
+    """).fetchall()
+    return {r[0] for r in uncertain}, {r[0] for r in piles}
+
+
 def build(release: str) -> None:
     src = stage_path(release)
     if not src.exists():
         sys.exit(f"run `stage` first: {src} is missing")
     t = time.time()
     con = duckdb.connect()
+    con.execute("SET threads=5; SET memory_limit='1550MB'; SET preserve_insertion_order=false")
     con.execute(f"CREATE VIEW places AS SELECT * FROM '{src}'")
+    as_of = date.fromisoformat(release.split(".")[0]) if release != "test" else None
+    reviews = review_index(as_of)
+    uncertain, piles = conflicting_records(con, as_of)
+    corrections = {}
+    if as_of:
+        points = addresses.references(release, CACHE)
+        corrections = addresses.fixes(con, points)
+        if not corrections:
+            raise RuntimeError("No address outliers found. Check address coverage before publishing.")
+    shifted = 0
     # Check the individual suite. A new opening should not resurrect an old
     # tenant, or displace a shop on another floor of the same building.
     occupied = set(con.execute(f"""
@@ -427,9 +563,31 @@ def build(release: str) -> None:
     reviewed = 0
     for row in records():
         reviewed += 1
+        review = review_for(row, reviews)
+        if review and review["action"] in ("hold", "former"):
+            if review["action"] == "former":
+                key = closed_key(row)
+                if key:
+                    closed.setdefault(key, []).append(row)
+            dropped["reviewed storefront"] += 1
+            continue
         reason = keep_reason(row)
         if reason:
             dropped[reason] += 1
+            continue
+        reason = storefront_issue(row, as_of)
+        if review and review["action"] == "correct":
+            row["street"] = review["streetNow"]
+        if (reason or row["id"] in uncertain) and not (review and reason in (
+                None, "insufficient operating evidence", "unsupported business registration")):
+            dropped[reason or "older conflicting operator"] += 1
+            continue
+        fix = None if review and review["action"] == "correct" else corrections.get(row["id"])
+        if fix and fix[2] > 8000:
+            dropped["address far from pin"] += 1
+            continue
+        if not fix and row["id"] in piles:
+            dropped["shared fallback coordinates"] += 1
             continue
         score = row["confidence"]
         if score < MIN_CONFIDENCE and (
@@ -437,13 +595,16 @@ def build(release: str) -> None:
         ) in occupied:
             dropped["conflicting storefront"] += 1
             continue
-        previous = closed_key(row) if (norm_name(row["city"] or ""), row["region"]) in closed_cities else None
+        previous = closed_key(row) if (norm_name(row["city"] or ""), (row["region"] or "").removeprefix("US-")) in closed_cities else None
         if previous in closed:
-            newest = max(item.get("source_time") or "" for item in closed[previous])
-            if row["operating_status"] != "open" or (newest and (row.get("source_time") or "") < newest):
+            newest = max(status_date(item) for item in closed[previous])
+            if row["operating_status"] != "open" or (newest and status_date(row) <= newest):
                 dropped["closed duplicate"] += 1
                 continue
             reopened.add(previous)
+        if fix:
+            row["lat"], row["lon"] = float(fix[0]), float(fix[1])
+            shifted += 1
         name = clean_name(row["name"])
         # Separate street numbers and unit numbers must remain separate branches.
         key = (norm_name(name) or name.casefold(), round(row["lat"] / 0.002), round(row["lon"] / 0.002),
@@ -459,7 +620,7 @@ def build(release: str) -> None:
         website = (row["website"] or "").strip()
         rec = [row["id"], name, round(row["lat"], 5), round(row["lon"], 5), kind, cuisine,
                address, (row["phone"] or "").strip(), website if len(website) <= 200 else "",
-               names or "", brand]
+               names or "", brand, "address" if fix else ""]
         if key in best:
             dropped["duplicate"] += 1
             prior_score, old = best[key]
@@ -482,7 +643,7 @@ def build(release: str) -> None:
         tiles[f"{math.floor(rec[2] / TILE_SIZE)}_{math.floor(rec[3] / TILE_SIZE)}"].append(rec)
     count = len(best)
     del best
-    if reviewed > 100000 and (count < reviewed * 0.35 or len(tiles) < 10000):
+    if reviewed > 100000 and (count < max(1000000, reviewed * 0.35) or len(tiles) < 40000 or shifted > count * .08):
         raise RuntimeError("Unexpected drop in US coverage. Keep the previous release live.")
 
     if OUT.exists():
@@ -516,14 +677,17 @@ def build(release: str) -> None:
         "tileSize": TILE_SIZE,
         "places": count,
         "reviewed": reviewed,
+        "addressCorrections": shifted,
+        "storefrontRules": 2,
         "recovered": recovered,
         "excluded": dict(sorted(dropped.items())),
         "closureRegions": sorted(inactive),
         "tiles": len(tiles),
-        "credits": "Overture Maps Foundation (data from Meta, Microsoft, Foursquare, AllThePlaces and others)",
+        "credits": "Overture Maps Foundation (data from Meta, Microsoft, Foursquare, AllThePlaces and others). Address checks from US DOT National Address Database and participating states.",
     }
     (OUT / "meta.json").write_text(json.dumps(meta, indent=1))
-    (OUT.parent / "index.html").write_text("<!doctype html><title>EatOut places</title>Food spot data for the EatOut app. Data &copy; Overture Maps Foundation contributors.\n")
+    (OUT.parent / "index.html").write_text("<!doctype html><title>EatOut places</title>Food spot data for the EatOut app. Data &copy; Overture Maps Foundation contributors. Street locations checked with the <a href='https://www.transportation.gov/gis/national-address-database'>National Address Database</a> from the US Department of Transportation and participating states.\n")
+    print(f"adjusted {shifted:,} positions with address evidence")
     print(f"kept {count:,} spots in {len(tiles):,} files ({total_bytes / 1e6:.0f} MB) in {time.time() - t:.0f}s")
     for reason, n in sorted(dropped.items(), key=lambda kv: -kv[1]):
         print(f"  left out {n:>9,}  {reason}")
@@ -533,6 +697,8 @@ if __name__ == "__main__":
     step = sys.argv[1] if len(sys.argv) > 1 else "all"
     release = sys.argv[2] if len(sys.argv) > 2 else latest_release()
     print(f"Overture release {release}")
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d\.\d+", release):
+        sys.exit("Invalid release")
     if step in ("stage", "all"):
         stage(release)
     if step in ("build", "all"):

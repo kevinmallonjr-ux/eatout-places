@@ -1,0 +1,102 @@
+[
+  {
+    "state": "NJ",
+    "city": "Ocean City",
+    "street": "928 Boardwalk",
+    "name": "Sweet Charlie's",
+    "action": "former",
+    "checked": "2026-12-18",
+    "evidence": "https://www.restaurantji.com/nj/ocean-city/sweet-charlies-/"
+  },
+  {
+    "state": "NJ",
+    "city": "Ocean City",
+    "street": "928 Boardwalk",
+    "name": "Scoops Sweets By Kilwin's",
+    "action": "supported",
+    "checked": "2026-12-18",
+    "evidence": "https://www.kilwins.com/pages/location/ocean-city-scoops-amp-sweets-by-kilwins"
+  },
+  {
+    "state": "NJ",
+    "city": "Ocean City",
+    "street": "1242 Boardwalk",
+    "name": "Yoasis",
+    "action": "former",
+    "checked": "2026-12-18",
+    "evidence": "https://internationalfrozenyogurt.com/february-2021-froyo-shop-openings-closings/"
+  },
+  {
+    "state": "NJ",
+    "city": "Ocean City",
+    "street": "838 Asbury Ave",
+    "name": "Yoasis Frozen Yogurt",
+    "action": "hold",
+    "checked": "2026-12-18",
+    "evidence": "https://www.toasttab.com/local/order/kymaoc/item-kataifi_1edfa3cd-0b2e-42d9-bbd7-cb0b24111628"
+  },
+  {
+    "state": "NJ",
+    "city": "Ocean City",
+    "street": "838 Asbury Ave",
+    "name": "Spoon And Sip",
+    "action": "hold",
+    "checked": "2026-12-18",
+    "evidence": "https://www.toasttab.com/local/order/kymaoc/item-kataifi_1edfa3cd-0b2e-42d9-bbd7-cb0b24111628"
+  },
+  {
+    "state": "NJ",
+    "city": "Ocean City",
+    "street": "838 B Asbury Ave",
+    "name": "KYMA",
+    "action": "supported",
+    "checked": "2026-12-18",
+    "evidence": "https://www.toasttab.com/local/order/kymaoc/item-kataifi_1edfa3cd-0b2e-42d9-bbd7-cb0b24111628"
+  },
+  {
+    "state": "MD",
+    "city": "Ocean City",
+    "street": "8101 Coastal Hwy",
+    "name": "Baskin-Robbins",
+    "action": "hold",
+    "checked": "2026-12-18",
+    "evidence": "https://locations.baskinrobbins.com/md/ocean-city"
+  },
+  {
+    "state": "MD",
+    "city": "Ocean City",
+    "street": "1800 Philadelphia Ave",
+    "name": "Baskin-Robbins",
+    "action": "hold",
+    "checked": "2026-12-18",
+    "evidence": "https://locations.baskinrobbins.com/md/ocean-city"
+  },
+  {
+    "state": "MD",
+    "city": "Ocean City",
+    "street": "110 S Atlantic Ave",
+    "name": "Kohr Bros",
+    "action": "correct",
+    "near": [
+      38.33017,
+      -75.08565
+    ],
+    "streetNow": "112 S Boardwalk",
+    "checked": "2026-12-18",
+    "evidence": "https://kohrbros.com/maryland"
+  },
+  {
+    "state": "MD",
+    "city": "Ocean City",
+    "street": "110 S Atlantic Ave",
+    "name": "Kohr Bros",
+    "action": "correct",
+    "near": [
+      38.32816,
+      -75.08672
+    ],
+    "streetNow": "401 S Boardwalk",
+    "checked": "2026-12-18",
+    "evidence": "https://kohrbros.com/maryland"
+  }
+]
