@@ -47,6 +47,39 @@ PARTS = {
     'southeast':'se','southwest':'sw',
 }
 
+def distant_postcodes(db, points):
+    """Flag large disagreements, never move a pin to a ZIP centroid.
+
+    Require both a well-represented ZIP and a consensus of named local
+    storefronts. A wrong ZIP by itself is common and insufficient.
+    """
+    return {row[0] for row in db.execute(f"""
+        WITH boxes AS (
+            SELECT zip, min(lat) south, max(lat) north, min(lon) west, max(lon) east
+            FROM read_parquet('{points}')
+            GROUP BY zip HAVING count(*) >= 200
+        ), shops AS (
+            SELECT id, lower(trim(city)) town, left(postcode,5) zip, region,
+                   street, lat, lon, confidence, operating_status
+            FROM places WHERE country='US' AND city IS NOT NULL
+              AND regexp_matches(postcode, '^[0-9]{{5}}(-[0-9]{{4}})?$')
+              AND (operating_status IS NULL OR operating_status='open')
+        ), towns AS (
+            SELECT town, zip, median(lat) y, median(lon) x
+            FROM shops WHERE confidence>=0.85 AND operating_status='open'
+            GROUP BY town,zip HAVING count(DISTINCT street)>=5
+        )
+        SELECT id FROM shops JOIN boxes USING(zip) JOIN towns USING(town,zip)
+        WHERE y BETWEEN south AND north AND x BETWEEN west AND east
+          AND greatest(south-lat, lat-north, (west-lon)*cos(radians(lat)),
+                       (lon-east)*cos(radians(lat))) > 0.25
+        UNION ALL
+        SELECT id FROM shops WHERE lat > 24 AND (
+          (region='US-PR' AND left(zip,3) IN ('006','007','009'))
+          OR (region='US-VI' AND left(zip,3)='008'))
+    """).fetchall()}
+
+
 def fixes(db, points):
     """Return only outliers. A ZIP/number match alone is never sufficient."""
     db.execute("""

@@ -520,9 +520,11 @@ def build(release: str) -> None:
     reviews = review_index(as_of)
     uncertain, piles = conflicting_records(con, as_of)
     corrections = {}
+    misplaced = set()
     if as_of:
         points = addresses.references(release, CACHE)
         corrections = addresses.fixes(con, points)
+        misplaced = addresses.distant_postcodes(con, points)
         if not corrections:
             raise RuntimeError("No address outliers found. Check address coverage before publishing.")
     shifted = 0
@@ -585,6 +587,9 @@ def build(release: str) -> None:
         fix = None if review and review["action"] == "correct" else corrections.get(row["id"])
         if fix and fix[2] > 8000:
             dropped["address far from pin"] += 1
+            continue
+        if row["id"] in misplaced and not fix and not review:
+            dropped["town and ZIP disagree with pin"] += 1
             continue
         if not fix and row["id"] in piles:
             dropped["shared fallback coordinates"] += 1

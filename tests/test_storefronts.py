@@ -27,6 +27,23 @@ class AddressChecks(unittest.TestCase):
             self.assertEqual(set(changes), {1,7})
             self.assertAlmostEqual(changes[1][2],334,delta=1)
 
+    def test_distant_postcodes(self):
+        with tempfile.TemporaryDirectory() as folder, duckdb.connect() as db:
+            path = Path(folder) / "points.parquet"
+            db.execute(f"""COPY (SELECT '01888' AS zip, 41 + i * .0001 lat, -75.0 lon
+                                FROM range(200) t(i)) TO '{path}' (FORMAT PARQUET)""")
+            db.execute("""CREATE TABLE places AS SELECT i id, 'Example City' city,
+                       '01888' postcode, 'US-MA' region, i::varchar street,
+                       41.0 lat,-75.0 lon,0.99 confidence,'open' operating_status,'US' country
+                       FROM range(9) t(i)""")
+            db.execute("UPDATE places SET lat=42.0 WHERE id>=5")
+            db.execute("UPDATE places SET city='Different Town' WHERE id=6")
+            db.execute("UPDATE places SET postcode='01999' WHERE id=7")
+            db.execute("UPDATE places SET lat=41.1 WHERE id=8")
+            self.assertEqual(addresses.distant_postcodes(db,path), {5})
+            db.execute("UPDATE places SET postcode='00924', region='US-PR' WHERE id=7")
+            self.assertEqual(addresses.distant_postcodes(db,path), {5,7})
+
     def test_weigh_status(self):
         sample=dict(name='Shore Pizza',source='meta',phone='+12125550009',website='https://shorepizza.example',
                     city='Somewhere',lat=40.,lon=-75.,street='123 Main St',confidence=0.77,
