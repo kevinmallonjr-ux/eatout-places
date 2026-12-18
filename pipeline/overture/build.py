@@ -26,6 +26,7 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import duckdb
 
@@ -180,6 +181,56 @@ def clean_name(name: str) -> str:
     return title_case_if_shouting(name.strip(" -,"))
 
 
+# New shops can have a low confidence score even with a storefront and
+# contact details. Keep the normal threshold everywhere else.
+FROZEN_SHOPS = {"ice_cream_shop", "frozen_yogurt_shop", "gelato_shop", "custard_shop", "sorbet_shop", "soft_serve_shop"}
+FROZEN_NAME = re.compile(
+    r"\b(ice[ -]?creams?|fro[ -]?yo|frozen (?:yogh?urt|custard|desserts?)|soft[ -]?serve|gelato|gelater[ií]a"
+    r"|sorbets?|paleter[ií]a|helader[ií]a|kulfi|creamery|yogh?urt (?:bar|shop))\b", re.I,
+)
+DIRECTORIES = {
+    "facebook.com", "instagram.com", "linktr.ee", "mapquest.com", "yelp.com", "yellowpages.com",
+    "google.com", "business.site", "tripadvisor.com", "doordash.com", "ubereats.com", "grubhub.com",
+}
+
+
+def supported_frozen_shop(row: dict) -> bool:
+    """Require a physical US shop plus corroboration, not just a frozen-sounding name."""
+    if row["category"] not in FROZEN_SHOPS and not (
+        row["category"] in {"dessert_shop", "cafe", "coffee_shop"} and FROZEN_NAME.search(row["name"] or "")
+    ):
+        return False
+    if row["country"] != "US" or not row["city"] or not re.match(r"^\s*\d+\S*\s+\w", row["street"] or ""):
+        return False
+    if (row["confidence"] or 0) < 0.25 or re.search(
+        r"(?:\b(?:mobile|stands?|wholesale|distribut(?:ors?|ion)|franchise|warehouse|events?|rentals?|shave ice|sno cones?)"
+        r"|trucks?|trailers?|carts?)\b",
+        row["name"] or "", re.I,
+    ):
+        return False
+    phone = re.sub(r"\D", "", row["phone"] or "")
+    phone_ok = re.fullmatch(r"1?[2-9]\d{9}", phone) and len(set(phone[-10:])) > 2
+    site = (row["website"] or "").strip().lower()
+    try:
+        host = urlsplit(site).hostname or ""
+    except ValueError:
+        return False
+    site_ok = site.startswith(("http://", "https://")) and "." in host and not any(
+        host == domain or host.endswith("." + domain) for domain in DIRECTORIES
+    )
+    # An explicitly open shop with a matching specialty still needs a contact.
+    if row["operating_status"] == "open" and FROZEN_NAME.search(row["name"]):
+        return bool(phone_ok or site_ok)
+    # Unknown operating status needs both contacts and a name matching
+    # the site, so a weak directory or generic social link cannot qualify.
+    if not (phone_ok and site_ok):
+        return False
+    tokens = re.findall(r"[a-z0-9]{4,}", norm_name(row["name"]))
+    domain = host.rsplit(".", 1)[0]
+    return any(word in domain for word in tokens
+               if word not in {"frozen", "yogurt", "yoghurt", "cream", "custard", "shop", "cafe", "gelato"})
+
+
 def keep_reason(row: dict) -> str | None:
     """Returns why a place is left out, or None to keep it."""
     name = clean_name(row["name"] or "")
@@ -187,7 +238,7 @@ def keep_reason(row: dict) -> str | None:
         return "no name"
     if row["operating_status"] not in (None, "open"):
         return "closed"
-    if (row["confidence"] or 0) < MIN_CONFIDENCE:
+    if (row["confidence"] or 0) < MIN_CONFIDENCE and not supported_frozen_shop(row):
         return "low confidence"
     if row["country"] not in (None, "US"):
         return "not US"
@@ -212,6 +263,19 @@ def build(release: str) -> None:
     rows = con.execute(f"SELECT * FROM '{src}'").fetchall()
     cols = ["id", "name", "category", "hierarchy", "confidence", "operating_status", "lon", "lat",
             "street", "city", "region", "country", "phone", "website", "source"]
+    # A weak listing must not bring back a closed shop or sit on top of
+    # a better documented occupant. Use the street including any unit.
+    occupied = con.execute(f"""
+        SELECT lower(trim(street)), lower(trim(city)), region
+        FROM '{src}' WHERE confidence < {MIN_CONFIDENCE} AND country = 'US' AND
+          (category IN ('dessert_shop', 'cafe', 'coffee_shop') OR category IN {tuple(sorted(FROZEN_SHOPS))})
+        INTERSECT
+        SELECT lower(trim(street)), lower(trim(city)), region
+        FROM '{src}'
+        WHERE street IS NOT NULL AND city IS NOT NULL AND country = 'US'
+          AND (confidence >= {MIN_CONFIDENCE} OR operating_status IN ('permanently_closed', 'temporarily_closed'))
+    """).fetchall()
+    occupied = set(occupied)
     dropped: dict[str, int] = defaultdict(int)
     best: dict[tuple, dict] = {}  # same name within ~200 m counts as one place
     for values in rows:
@@ -219,6 +283,11 @@ def build(release: str) -> None:
         reason = keep_reason(row)
         if reason:
             dropped[reason] += 1
+            continue
+        if row["confidence"] < MIN_CONFIDENCE and (
+            row["street"].strip().lower(), row["city"].strip().lower(), row["region"]
+        ) in occupied:
+            dropped["conflicting storefront"] += 1
             continue
         key = (norm_name(clean_name(row["name"])), round(row["lat"] / 0.002), round(row["lon"] / 0.002))
         other = best.get(key)
