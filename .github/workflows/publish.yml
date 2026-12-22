@@ -1,4 +1,6 @@
-# Once a month: download the newest Overture release, build the food-spot files, publish on GitHub Pages.
+# GitHub Action that rebuilds the food-spot files monthly. The live copy is in the public repo
+# kevinmallonjr-ux/eatout-places (.github/workflows/publish.yml, with build.py at
+# pipeline/overture/build.py). Change build.py here, then copy it there.
 name: Publish food spots
 
 on:
@@ -24,6 +26,22 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install duckdb==1.4.5 # the version build.py was tested with
+      # Carry forward permanent closures across releases even after upstream
+      # snapshots expire. The November seed also works on a first build.
+      # A monthly job cannot rely on the lifetime of an Actions cache.
+      # Read only the live artifact. On first publication use the checked-in seed.
+      - name: Preserve the previous release's closure history
+        run: |
+          set -eu
+          archive=pipeline/overture/.cache/closure-history.json.gz
+          mkdir -p pipeline/overture/.cache
+          base="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/v1"
+          status=$(curl -sS --retry 2 --max-time 90 -o "$archive.part" -w '%{http_code}' "$base/closure-history.json.gz")
+          case "$status" in
+            200) gzip -t "$archive.part" && mv "$archive.part" "$archive" || exit 1 ;;
+            404) test -s pipeline/overture/closure-seed.json.gz ;;
+            *) echo "Unable to read closure history ($status)" >&2; exit 1 ;;
+          esac
       - run: python pipeline/overture/build.py
       - uses: actions/upload-pages-artifact@v4
         with:

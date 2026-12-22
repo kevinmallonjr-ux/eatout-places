@@ -98,5 +98,266 @@
     "streetNow": "401 S Boardwalk",
     "checked": "2026-12-18",
     "evidence": "https://kohrbros.com/maryland"
+  },
+  {
+    "state": "PA",
+    "city": "Doylestown",
+    "street": "29 S Main St",
+    "name": "Stephanie's Sports Bar",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://patch.com/pennsylvania/doylestown/middle-eastern-restaurant-opens-downtown-doylestown"
+  },
+  {
+    "state": "PA",
+    "city": "Doylestown",
+    "street": "96 W State St",
+    "name": "Knight House",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://patch.com/pennsylvania/doylestown/new-restaurant-former-knight-house-hold-soft-opening"
+  },
+  {
+    "state": "PA",
+    "city": "Doylestown",
+    "street": "333 N Broad St",
+    "name": "Dollop Frozen Yogurt",
+    "action": "supported",
+    "checked": "2026-12-22",
+    "evidence": "https://dollopfroyo.com/"
+  },
+  {
+    "state": "PA",
+    "city": "Doylestown",
+    "street": "110 Veterans Ln",
+    "name": "Ooka Japanese Restaurant",
+    "action": "supported",
+    "checked": "2026-12-22",
+    "evidence": "https://www.ookasushi.com/doylestown.html"
+  },
+  {
+    "state": "MA",
+    "city": "Boston",
+    "street": "166 Canal St",
+    "name": "The Fours",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://www.thefours.com/thank-you"
+  },
+  {
+    "state": "IL",
+    "city": "Chicago",
+    "street": "652 W Randolph St",
+    "name": "Grace",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://www.chicagomag.com/dining-drinking/october-2018/yugen-rises-from-the-ashes-of-grace/"
+  },
+  {
+    "state": "NY",
+    "city": "New York",
+    "street": "1633 Broadway",
+    "name": "Mars 2112",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://www.timeout.com/newyork/restaurants/mars-2112-closed"
+  },
+  {
+    "state": "MA",
+    "city": "Salem",
+    "street": "70 Loring Ave",
+    "name": "Salem Diner",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://www.cbsnews.com/boston/news/salem-diner-historic-78-years-closing-friday/"
+  },
+  {
+    "state": "CA",
+    "city": "Los Angeles",
+    "street": "2870 Rowena Ave",
+    "name": "Little Pine Restaurant",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://la.eater.com/2022/12/5/23494478/am-intel-morning-news-los-angeles-moby-little-pine-restaurant-closed"
+  },
+  {
+    "state": "CT",
+    "city": "Guilford",
+    "street": "197 Three Mile Crse",
+    "name": "Medad Stone Tavern",
+    "action": "hold",
+    "checked": "2026-12-22",
+    "evidence": "https://visitguilfordct.com/history/medad-stone-tavern-virtual-tour/"
+  },
+  {
+    "state": "CA",
+    "city": "Oak Hills",
+    "street": "5970 Mariposa Rd",
+    "name": "Summit Inn Restaurant",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://www.atlasobscura.com/places/summit-inn-restaurant"
+  },
+  {
+    "state": "CA",
+    "city": "Beverly Hills",
+    "street": "9101 Wilshire Blvd",
+    "name": "Kate Mantilini Restaurant",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://la.eater.com/2014/5/13/6225383/kate-mantilini-calls-it-quits-in-beverly-hills-on-june-14"
+  },
+  {
+    "state": "CA",
+    "city": "Anaheim",
+    "street": "Disney California Adventure Park, 1313 S Disneyland Dr",
+    "name": "Pacific Wharf",
+    "action": "hold",
+    "checked": "2026-12-22",
+    "evidence": "https://disneyparksblog.com/disney-experiences/step-into-san-fransokyo-square-at-disney-california-adventure-park-beginning-summer-2023/"
+  },
+  {
+    "state": "NY",
+    "city": "New York",
+    "street": "239 W Broadway",
+    "name": "Corton",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://ny.eater.com/2014/2/12/6280413/nieporent-winterman-and-glocker-team-up-for-batard"
+  },
+  {
+    "state": "IL",
+    "city": "Chicago",
+    "street": "2300 N Lincoln Park W",
+    "name": "L2o",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://chicago.eater.com/maps/top-restaurant-openings-map-chicago-2015"
+  },
+  {
+    "state": "CA",
+    "city": "Palo Alto",
+    "street": "322 University Ave",
+    "name": "Maum",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://sf.eater.com/2020/6/15/21291813/maum-palo-alto-korean-fine-dining-closing-pantry-pivot-coronavirus"
+  },
+  {
+    "state": "IL",
+    "city": "Chicago",
+    "street": "7000 N Glenwood Ave",
+    "name": "Heartland Cafe",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://chicago.eater.com/2019/5/1/18525325/heartland-cafe-demolition-rogers-park-neighborhood-opportunity-fund-2019-intel"
+  },
+  {
+    "state": "IL",
+    "city": "Chicago",
+    "street": "676 N St Clair St",
+    "name": "Tru",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://chicago.eater.com/2017/9/5/16257564/tru-closing-lettuce-entertain-you-michelin-starred-fine-dining-restaurant"
+  },
+  {
+    "state": "NE",
+    "city": "Omaha",
+    "street": "1406 S 13th St",
+    "name": "Bohemian Cafe",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://www.expats.cz/czech-news/article/landmark-czech-restaurant-in-usa-closes-down"
+  },
+  {
+    "state": "NY",
+    "city": "New York",
+    "street": "50 Clinton St",
+    "name": "Wd 50",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://ny.eater.com/2014/12/22/7433651/wylie-dufresne-says-a-final-farewell-to-wd-50-before-the-wrecking"
+  },
+  {
+    "state": "GA",
+    "city": "Atlanta",
+    "street": "225 North Ave NW",
+    "name": "Junior's Grill",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://repository.gatech.edu/bitstreams/72731873-352a-4dbd-8ebe-23f71191eab2/download#page=1"
+  },
+  {
+    "state": "CA",
+    "city": "Los Angeles",
+    "street": "8015 W Sunset Blvd",
+    "name": "The Rainbow Bar and Grill",
+    "action": "hold",
+    "checked": "2026-12-22",
+    "evidence": "https://www.rainbowbarandgrill.com/frequently-asked-questions/"
+  },
+  {
+    "state": "CA",
+    "city": "West Hollywood",
+    "street": "9015 W Sunset Blvd",
+    "name": "Rainbow Bar & Grill",
+    "action": "supported",
+    "checked": "2026-12-22",
+    "evidence": "https://www.rainbowbarandgrill.com/frequently-asked-questions/"
+  },
+  {
+    "state": "IN",
+    "city": "Nashville",
+    "street": "17 W Main St",
+    "name": "Hobnob Corner",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://www.ipm.org/news/2025-09-17/nashvilles-hobnob-corner-restaurant-to-close-after-about-46-years"
+  },
+  {
+    "state": "UT",
+    "city": "South Salt Lake",
+    "street": "3890 S State St",
+    "name": "Harman Cafe",
+    "action": "hold",
+    "checked": "2026-12-22",
+    "evidence": "https://locations.kfc.com/ut/salt-lake-city/3890-south-state-street"
+  },
+  {
+    "state": "MD",
+    "city": "Baltimore",
+    "street": "1002 W 36th St",
+    "name": "Cafe Hon",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://baltimorefishbowl.com/stories/cafe-hon-to-be-replaced-by-the-duchess-a-western-pacific-inspired-restaurant-planned-by-foreman-wolf/"
+  },
+  {
+    "state": "NE",
+    "city": "Omaha",
+    "street": "5319 N 30th St",
+    "name": "Mister C's",
+    "action": "former",
+    "checked": "2026-12-22",
+    "evidence": "https://www.ketv.com/article/redevelopment-planned-for-old-mister-c-s-property/7647121"
+  },
+  {
+    "state": "CA",
+    "city": "Los Angeles",
+    "street": "10854 Santa Monica Blvd",
+    "name": "Tacos Super Gallito",
+    "action": "hold",
+    "checked": "2026-12-22",
+    "evidence": "https://www.openstreetmap.org/node/12182896471"
+  },
+  {
+    "state": "NY",
+    "city": "New York",
+    "street": "6th Avenue & W 53rd St",
+    "name": "The Halal Guys",
+    "action": "hold",
+    "checked": "2026-12-22",
+    "evidence": "https://thehalalguys.com/the-halal-guys-dishing-out-delectable-delicious-food-to-the-masses-since-1990/"
   }
 ]

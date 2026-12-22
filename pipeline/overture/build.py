@@ -16,6 +16,7 @@ The app loads these first and adds OpenStreetMap spots on top (see src/data/over
 """
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import re
@@ -207,6 +208,8 @@ FROZEN_NAME = re.compile(
 )
 DIRECTORIES = {
     "chamberofcommerce.com", "restaurantguru.com", "restaurantji.com", "manta.com", "facebook.com", "instagram.com", "linktr.ee", "mapquest.com", "yelp.com", "yellowpages.com",
+    "foursquare.com", "yellowbook.com", "allmenus.com", "zomato.com", "opentable.com", "restaurant.com",
+    "order.online", "seamless.com", "postmates.com", "ezcater.com", "tiktok.com", "twitter.com", "x.com",
     "google.com", "business.site", "tripadvisor.com", "doordash.com", "ubereats.com", "grubhub.com",
 }
 
@@ -253,6 +256,7 @@ def supported_frozen_shop(row: dict) -> bool:
 CLOSED_NAME = re.compile(
     r"\b(?:permanently closed|temporarily closed|closed permanently|closed indefinitely|out of business"
     r"|no longer (?:open|in business|operating)|ceased operations|coming soon|not yet open|opening soon)\b"
+    r"|\b(?:perm\.?[ -]closed|closed[ -](?:temporarily|permanently|permanantly|pemanantly|for good|for renovations?|effective|until further notice|at\s+\d+)|(?:location|business|store) (?:is )?closed\b|moved to\s+\d+|relocated to\s+\d+|no longer at this (?:location|address))\b"
     r"|(?:^|[\s(–—:*-])closed\s*(?:[!.)*]|\(for sale\)|until further notice)*\s*$"
     r"|^\s*\(?closed\s*(?:[-:)]|for business\b|business\b)", re.I,
 )
@@ -265,12 +269,15 @@ NON_VENUE = re.compile(
     r"\b(?:40[13]\s*[-(]?\s*[kb]\b|profit[ -]sharing|pension (?:plan|fund|trust)|retirement (?:plan|trust|savings)"
     r"|employee benefits? (?:plan|trust)|sba small 7a|corporate (?:office|headquarters)|administrative offices?"
     r"|franchise (?:office|development)|distribution (?:cent(?:er|re)|warehouse)|wholesale only|wholesale location"
+    r"|virtual (?:brand|restaurant)|online (?:orders? )?only|permanently relocated|not a (?:restaurant|storefront)|test account|do not (?:order from|use this)|commissary only|support cent(?:er|re)"
     r"|cigar lounge|bikes? (?:and|&) surreys|virtual kitchen|ghost kitchen|delivery[ -]only|not open to (?:the )?public|insurance agency|wealth management"
     r"|financial (?:services|advisors?|planning)|law (?:offices?|firm)|attorneys? at law|funeral home|chiropractic"
     r"|tax (?:services?|preparation)|dental (?:office|clinic|studio|care|group|implants?)|medical (?:practice|clinic)"
+    r"|(?:corporate|regional|company|restaurant|restaurants|pizza|bread|inc|llc|johns) headquarters"
+    r"|restaurant (?:management|consulting) (?:group|company)|real estate collective|(?:elementary|high) school$"
     r"|restaurant (?:equipment|supply|supplies|management company)|food service equipment|bakery (?:equipment|supplies))\b"
     r"|\b(?:realty|realtor|investments?|property management|accounting|dentistry|holdings|insurance|mortgage"
-    r"|distributors?|wholesalers?|transfer and storage|distribution center|franchise services|office suites)\s*$", re.I,
+    r"|distributors?|wholesalers?|transfer and storage|distribution center|franchise services|office suites|franchisee|restaurant consulting|coffee consulting)\s*$", re.I,
 )
 SHOP_WORDS = re.compile(
     r"\b(?:caf[eé]|coffee|grill[e]?|bar|bistro|restaurant|kitchen|bakery|diner|pizza|pizzeria|sushi|tacos?|seafood"
@@ -367,6 +374,11 @@ def keep_reason(row: dict) -> str | None:
         return "no name"
     if row["operating_status"] not in (None, "open") or CLOSED_NAME.search(name):
         return "closed"
+    # Keep a grill or a real drinks venue that mentions cigars. A tobacco
+    # retailer alone does not belong in a food collection.
+    if re.search(r"\b(?:cigars?|tobacco shop|smoke shop|vape shop)$", name, re.I) and not re.search(
+            r"\b(?:restaurant|bar|pub|grill|kitchen|cafe|coffee|wine|cocktails?|cuisine|bistro)\b", name, re.I):
+        return "non-venue"
     if NON_VENUE.search(name) or PLACEHOLDER.fullmatch(name) or not any(c.isalnum() for c in name):
         return "non-venue"
     if not row["operating_status"] and not (row["street"] or row["phone"] or row["website"]):
@@ -391,6 +403,18 @@ def keep_reason(row: dict) -> str | None:
     return None
 
 
+def review_key(row):
+    # Some venue addresses start with a building name. Never use a missing
+    # street key as a wildcard across all unnumbered businesses in a city.
+    key = closed_key(row)
+    if key is not None:
+        return key
+    name = norm_name(clean_name(row.get("name") or ""))
+    street = norm_name(row.get("street") or "")
+    if name and street:
+        return ("named address", street, name)
+
+
 def review_index(as_of):
     # A correction is for one operator at one street address. Never pin a
     # business open or closed indefinitely, or override an explicit closure.
@@ -398,7 +422,9 @@ def review_index(as_of):
     for entry in json.loads((HERE / "reviews.json").read_text(encoding="utf-8")):
         if as_of and (as_of-date.fromisoformat(entry["checked"])).days > 365:
             continue
-        key = closed_key({**entry, "region": entry["state"]})
+        key = review_key({**entry, "region": entry["state"]})
+        if key is None:
+            raise ValueError("A storefront review needs a name and address")
         index.setdefault((entry["city"].lower(), entry["state"]), {}).setdefault(key, []).append(entry)
     return index
 
@@ -407,7 +433,7 @@ def review_for(row, index):
     scope = ((row.get("city") or "").strip().lower(), (row.get("region") or "").removeprefix("US-"))
     if scope not in index:
         return None
-    for review in index[scope].get(closed_key(row), []):
+    for review in index[scope].get(review_key(row), []):
         if "near" in review and math.hypot(review["near"][0]-row["lat"], review["near"][1]-row["lon"]) > .00055:
             continue
         return review
@@ -448,7 +474,14 @@ def storefront_issue(row, as_of):
         return "no physical address"
     if evidence and as_of and evidence < (as_of - timedelta(days=1095)).isoformat():
         return "stale record"
+    if as_of and (not evidence or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", evidence) or
+                  evidence > (as_of + timedelta(days=1)).isoformat()):
+        return "undated or future evidence"
+    if as_of and evidence < (as_of - timedelta(days=365)).isoformat():
+        return "outdated operating evidence"
     if row["operating_status"] == "open":
+        if as_of and source == "BrightQuery" and not site_ok and not SHOP_WORDS.search(row["name"]):
+            return "registry without venue evidence"
         return None
     # No operating status. Favor direct store directories and physical shops
     # with contact evidence over a bare pin or a lone directory phone number.
@@ -456,9 +489,21 @@ def storefront_issue(row, as_of):
         return "unknown status without storefront"
     if source in {"AllThePlaces","Uberall","DAC","PinMeTo","RenderSEO"} and site_ok:
         return None
+    # A refreshed aggregator entry alone is weak evidence. In particular,
+    # an old phone and URL often survive the previous tenant for years.
+    if as_of and evidence < (as_of - timedelta(days=180)).isoformat():
+        return "old unconfirmed listing"
+    if as_of and source == "Foursquare" and (row["confidence"] or 0) < .85:
+        # Branch-specific URLs with an exact town and street number are
+        # stronger than a chain homepage attached to an arbitrary address.
+        path = urlsplit(site).path.casefold() if site_ok else ""
+        town = norm_name(row["city"]).replace(" ", "")
+        if not (phone_ok and len(town) >= 3 and town in norm_name(path).replace(" ", "")
+                and re.search(r"(?<!\d)" + re.escape(street.split()[0]) + r"(?!\d)", path)):
+            return "unconfirmed directory listing"
     if phone_ok and site_ok:
         return None
-    if (row["confidence"] or 0) >= 0.85 and (phone_ok or site_ok):
+    if (row["confidence"] or 0) >= 0.90 and (phone_ok or site_ok):
         return None
     return "insufficient operating evidence"
 
@@ -470,6 +515,7 @@ def conflicting_records(con, as_of):
         return set(), set()
     fresh = (as_of - timedelta(days=180)).isoformat()
     stale = (as_of - timedelta(days=365)).isoformat()
+    vintage = (as_of - timedelta(days=5*365)).isoformat()
     # Exact address including unit, one recent different operator,
     # same business type and distinct contacts. A pair with different unit
     # numbers or an address with three or more candidates cannot qualify.
@@ -478,6 +524,7 @@ def conflicting_records(con, as_of):
         SELECT id, lower(trim(street)) addr, lower(trim(city)) town, region, category,
                lower(trim(name)) title, phone, website, confidence, operating_status,
                left(coalesce(signal_time,source_time),10) stamp,
+               left(source_time,10) original,
                lower(split_part(regexp_replace(coalesce(website,''),'^https?://(www[.])?', ''),'/',1)) AS web_host
         FROM places WHERE country='US' AND confidence>=0.75 AND regexp_matches(street,'^[0-9]+ ')
           AND city IS NOT NULL AND (operating_status='open' OR operating_status IS NULL)
@@ -487,11 +534,19 @@ def conflicting_records(con, as_of):
       SELECT old.id FROM pairs JOIN candidates old USING (addr,town,region)
           JOIN candidates current_shop USING (addr,town,region)
       WHERE current_shop.operating_status='open' AND current_shop.stamp>=?
-        AND current_shop.confidence>=0.89 AND old.stamp<? AND old.category=current_shop.category
+        AND current_shop.confidence>=0.89 AND (
+          (old.stamp<? AND old.category=current_shop.category)
+          -- Only override a refreshed status where the other operator has
+          -- recent underlying evidence, in addition to different contacts.
+          OR (old.original < ? AND current_shop.original >= ? AND current_shop.confidence >= .95
+              AND old.category=current_shop.category AND old.confidence < .95)
+          OR (old.operating_status IS NULL AND old.confidence<0.85 AND old.stamp<current_shop.stamp
+              AND old.category=current_shop.category AND current_shop.confidence>=0.95)
+        )
         AND current_shop.phone IS NOT NULL AND old.phone IS NOT NULL AND current_shop.phone<>old.phone
         AND current_shop.web_host<>'' AND current_shop.web_host<>old.web_host AND old.title<>current_shop.title
         AND old.id<>current_shop.id
-    """, [fresh,stale]).fetchall()
+    """, [fresh,stale,vintage,fresh]).fetchall()
     # Many unrelated street addresses assigned the very same point is a
     # geocoding fallback, not the shops sharing a single building.
     piles = con.execute("""
@@ -508,6 +563,43 @@ def conflicting_records(con, as_of):
     return {r[0] for r in uncertain}, {r[0] for r in piles}
 
 
+def load_history(as_of, folder=CACHE):
+    """Keep a previous permanent closure tied to one directory ID and storefront.
+    Each monthly release can seed the next via the compressed history in out/v1.
+    Temporary or seasonal closures never enter this history.
+    """
+    history = {}
+    if not as_of:
+        return history
+    for archive in (HERE / 'closure-seed.json.gz', folder / 'closure-history.json.gz'):
+        if archive.exists():
+            with gzip.open(archive, "rt", encoding="utf8") as file:
+                for uid, stamp, key in json.load(file):
+                    checked = date.fromisoformat(stamp)
+                    if 0 < (as_of-checked).days <= 365 and (uid not in history or history[uid][0] < stamp):
+                        history[uid] = (stamp, tuple(key))
+    return history
+
+
+def write_history(path, history):
+    with gzip.GzipFile(filename=str(path), mode='wb', mtime=0, compresslevel=6) as stream:
+        stream.write(json.dumps([[uid, *history[uid]] for uid in sorted(history)],
+                               separators=(",",":"),ensure_ascii=False).encode())
+
+
+def disputed_reopening(row, history, review):
+    record = history.get(row["id"])
+    if not record or record[1] != closed_key(row):
+        return False
+    if review and review["action"] in {"correct", "supported"} and review["checked"] > record[0]:
+        return False
+    # A location feed from the operator is stronger than an automatic
+    # directory refresh. A bare "open" signal after a closure is not enough.
+    return not (row["operating_status"] == "open" and row["source"] in
+                {"AllThePlaces","Uberall","DAC","PinMeTo","RenderSEO"} and row["website"]
+                and (row["source_time"] or "")[:10] > record[0])
+
+
 def build(release: str) -> None:
     src = stage_path(release)
     if not src.exists():
@@ -518,6 +610,7 @@ def build(release: str) -> None:
     con.execute(f"CREATE VIEW places AS SELECT * FROM '{src}'")
     as_of = date.fromisoformat(release.split(".")[0]) if release != "test" else None
     reviews = review_index(as_of)
+    history = load_history(as_of, CACHE)
     uncertain, piles = conflicting_records(con, as_of)
     corrections = {}
     misplaced = set()
@@ -558,6 +651,8 @@ def build(release: str) -> None:
         key = closed_key(r)
         if key:
             closed.setdefault(key, []).append(r)
+            if as_of and r["operating_status"] == "permanently_closed":
+                history[r["id"]] = (as_of.isoformat(), key)
             closed_cities.add(key[1:3])
     reopened = set()
     dropped: dict[str, int] = defaultdict(int)
@@ -577,11 +672,15 @@ def build(release: str) -> None:
         if reason:
             dropped[reason] += 1
             continue
+        if disputed_reopening(row, history, review):
+            dropped["disputed reopening"] += 1
+            continue
         reason = storefront_issue(row, as_of)
         if review and review["action"] == "correct":
             row["street"] = review["streetNow"]
         if (reason or row["id"] in uncertain) and not (review and reason in (
-                None, "insufficient operating evidence", "unsupported business registration")):
+                None, "insufficient operating evidence", "unsupported business registration",
+                "old unconfirmed listing", "unconfirmed directory listing")):
             dropped[reason or "older conflicting operator"] += 1
             continue
         fix = None if review and review["action"] == "correct" else corrections.get(row["id"])
@@ -654,6 +753,8 @@ def build(release: str) -> None:
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
+    if as_of:
+        write_history(OUT / "closure-history.json.gz", history)
     total_bytes = 0
     for key, recs in tiles.items():
         recs.sort(key=lambda r: r[0])
@@ -683,7 +784,7 @@ def build(release: str) -> None:
         "places": count,
         "reviewed": reviewed,
         "addressCorrections": shifted,
-        "storefrontRules": 2,
+        "storefrontRules": 5,
         "recovered": recovered,
         "excluded": dict(sorted(dropped.items())),
         "closureRegions": sorted(inactive),

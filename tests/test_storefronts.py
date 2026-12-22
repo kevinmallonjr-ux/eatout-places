@@ -67,6 +67,14 @@ class AddressChecks(unittest.TestCase):
             self.assertIsNone(build.review_for({**p,**change},reviews))
         self.assertIsNone(build.review_for(p,build.review_index(date(2028,1,1))))
 
+    def test_named_address_never_hides_other_tenants(self):
+        p=dict(city='Anaheim',street='Disney California Adventure Park, 1313 S Disneyland Dr',
+               region='US-CA',name='Pacific Wharf')
+        reviews=build.review_index(date(2026,12,22))
+        self.assertEqual(build.review_for(p,reviews)['action'],'hold')
+        for change in [dict(street=None), dict(street='Harbor Blvd'), dict(name='Other Cafe')]:
+            self.assertIsNone(build.review_for({**p,**change},reviews))
+
     def test_competing_tenants(self):
         with duckdb.connect() as db:
             db.execute("""CREATE TABLE places AS SELECT 'US' country, 'CA' region, 'City' city,
@@ -82,3 +90,42 @@ class AddressChecks(unittest.TestCase):
             self.assertFalse(hold())
             db.execute("UPDATE places SET street='10 Oak St',signal_time='2026-11-01'")
             self.assertFalse(hold())
+
+            db.execute("UPDATE places SET source_time='2012-08-01', confidence=0.92 WHERE id=1")
+            self.assertEqual(hold(),{1})
+            db.execute("UPDATE places SET phone='222' WHERE id=1")
+            self.assertFalse(hold())
+            db.execute("UPDATE places SET phone='111',street='10 Oak St Unit A' WHERE id=1")
+            self.assertFalse(hold())
+
+    def test_reopening_needs_independent_evidence(self):
+        old=dict(id="111",name="Harbor Grill",street="110 Main Street",city="Port",region="US-MA",
+                 source="Foursquare",operating_status="open",source_time="2026-12-01",
+                 website="https://harbor.example.com/port")
+        record={"111":("2026-11-18",build.closed_key(old))}
+        self.assertTrue(build.disputed_reopening(old, record, None))
+        self.assertTrue(build.disputed_reopening(old, record, {"action":"supported","checked":"2026-11-11"}))
+        self.assertFalse(build.disputed_reopening(old, record, {"action":"supported","checked":"2026-12-10"}))
+        for change in [dict(street="111 Main Street"),dict(name="New Harbor Cafe"),dict(id="222"),
+                       dict(source="AllThePlaces")]:
+            self.assertFalse(build.disputed_reopening({**old,**change},record,None))
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)
+            build.write_history(path/"closure-history.json.gz",record)
+            self.assertEqual(build.load_history(date(2026,12,16),path)["111"],record["111"])
+            self.assertNotIn("111",build.load_history(date(2028,1,1),path))
+
+    def test_directory_age_and_location(self):
+        shop=dict(name="Market Cafe",city="Boston",street="12 State St",phone="+16175551004",
+                  website="https://example.org",source="Foursquare",confidence=.77,
+                  lat=42.3,lon=-71.0,source_time="2026-12-01",operating_status=None)
+        def issue(**change):
+            return build.storefront_issue({**shop,**change},date(2026,12,16))
+        self.assertEqual(issue(),"unconfirmed directory listing")
+        self.assertIsNone(issue(website="https://example.org/stores/boston-12-state"))
+        self.assertTrue(issue(website="https://example.org/stores/boston-112-state"))
+        self.assertTrue(issue(website="https://yelp.com/boston-12-state"))
+        self.assertTrue(issue(source_time="2025-01-09"))
+        self.assertTrue(issue(source_time="2026-04-22",confidence=.96))
+        self.assertTrue(issue(source_time="2027-01-01"))
+        self.assertIsNone(issue(operating_status="open"))
